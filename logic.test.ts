@@ -11,12 +11,37 @@ test("estimateTokens is ~4 chars per token", () => {
   assert.equal(estimateTokens(undefined), 0)
 })
 
-test("outputBudget caps at a quarter of the limit and honours a lower configured value", () => {
+test("outputBudget caps at a quarter of the limit and honours a lower max", () => {
   assert.equal(outputBudget(100_000), 25_000)
-  assert.equal(outputBudget(100_000, 64_000), 25_000)
-  assert.equal(outputBudget(100_000, 4_000), 4_000)
+  assert.equal(outputBudget(100_000, undefined, 64_000), 25_000)
+  assert.equal(outputBudget(100_000, undefined, 4_000), 4_000)
   assert.equal(outputBudget(1_000_000), 32_768)
   assert.equal(outputBudget(4_096), 1_024)
+})
+
+test("outputBudget accepts a percentage of the cap and clamps it", () => {
+  assert.equal(outputBudget(100_000, "25%"), 25_000)
+  assert.equal(outputBudget(200_000, "10 percent"), 20_000)
+  assert.equal(outputBudget(4_096, "10%"), 1_024) // below the floor
+  assert.equal(outputBudget(1_000_000, "100%"), 32_768) // above the ceiling
+})
+
+test("outputBudget takes an absolute token count as-is", () => {
+  assert.equal(outputBudget(100_000, 32_000), 32_000)
+  assert.equal(outputBudget(100_000, 1_000), 1_000) // below the percent floor
+  assert.equal(outputBudget(100_000, 64_000), 64_000) // above the percent ceiling
+})
+
+test("outputBudget falls back to the default share for invalid values", () => {
+  for (const setting of ["", "lots", "25 % of the cap", -1, 0, Number.NaN, null, {}]) {
+    assert.equal(outputBudget(100_000, setting), 25_000)
+  }
+})
+
+test("a caller max still lowers a user-set output budget", () => {
+  assert.equal(outputBudget(100_000, "25%", 4_000), 4_000)
+  assert.equal(outputBudget(100_000, 64_000, 32_768), 32_768)
+  assert.equal(outputBudget(100_000, 64_000, 80_000), 64_000)
 })
 
 test("inputBudget keeps a floor and subtracts output plus system", () => {

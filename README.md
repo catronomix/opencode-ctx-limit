@@ -30,8 +30,9 @@ window, or just want sessions to stay predictable.
 - **Turn-aware trimming.** When messages must be dropped, the oldest turns go first, from a
   user boundary, so an assistant tool call is never separated from its tool result. The
   newest turn is always kept.
-- **Honest output budgets.** Output becomes `min(configured, cap / 4)`, clamped to
-  1k–32k tokens, so generation can't starve the input budget.
+- **Honest output budgets.** Output is a quarter of the cap by default, clamped to 1k–32k
+  tokens, or whatever `output_budget` you set (a percentage or an absolute count), so
+  generation can't starve the input budget.
 - **Instant control.** Palette commands, a `/ctxmax` slash command, and presets. Change it
   in one window and the others follow.
 
@@ -98,6 +99,32 @@ The command accepts raw counts and `k`/`m` suffixes. The minimum is 4096 tokens.
 the cap returns every model to its configured context window.
 
 Palette (`⌘K` → **Context**): **Set global max context** / **Clear global max context**.
+
+### Output budget
+
+By default the plugin reserves a quarter of the cap for the model's output, clamped to
+1k–32k tokens. Set `output_budget` as a plugin option to choose it yourself:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "@catronomix/opencode-ctx-limit",
+      "options": { "output_budget": "25%" } // or: 32000
+    }
+  ]
+}
+```
+
+- `"25%"` / `"25 percent"` is a share of the global cap. Percentages keep the 1k–32k
+  clamps and follow cap changes, since they are resolved against the cap on every request.
+- `32000` is an absolute token count, taken as-is. It is **not** clamped, so an explicit
+  count can sit above 32k (or below 1k) — the number you write is the number you get.
+- Invalid values (empty, negative, unparseable) are ignored with a warning in the server log
+  and the default quarter-share applies.
+
+The plugin's own model `maxTokens` can still only lower the result, and leaving
+`output_budget` out keeps the default behaviour.
 
 ## How it works
 

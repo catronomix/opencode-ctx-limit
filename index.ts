@@ -1,5 +1,5 @@
 import { definePlugin } from "./define.ts"
-import { estimateTokens, inputBudget, outputBudget, shrinkMessages, trimMessages, type Message } from "./logic.ts"
+import { estimateTokens, inputBudget, outputBudget, parseOutputBudget, shrinkMessages, trimMessages, type Message } from "./logic.ts"
 import { CtxLimit } from "./rpc.ts"
 
 const STORAGE_KEY = "ctx-limit"
@@ -18,6 +18,17 @@ export default definePlugin({
   async setup(ctx) {
     const stored = (await ctx.storage.get(STORAGE_KEY)) as Partial<Settings> | undefined
     const settings: Settings = { limit: sanitize(stored?.limit) }
+
+    // Optional `output_budget` plugin option: a percentage of the cap or an
+    // absolute token count. It is resolved against the live cap on every
+    // request, so a percentage follows cap changes. Warn once and keep the
+    // default share when the value cannot be understood.
+    const outputBudgetSetting = ctx.options.output_budget
+    if (outputBudgetSetting !== undefined && parseOutputBudget(outputBudgetSetting, 0) === undefined) {
+      console.error(
+        `ctx-limit: ignoring output_budget ${JSON.stringify(outputBudgetSetting)}; expected a percentage like "25%" or a token count like 32000`,
+      )
+    }
 
     // Caps models that do not pin `limit` in config: they keep their own
     // context window, but never above the global cap. Config-pinned models
@@ -55,7 +66,7 @@ export default definePlugin({
       if (!cap) return
       try {
         const configured = typeof event.options.maxTokens === "number" ? event.options.maxTokens : undefined
-        const output = outputBudget(cap, configured)
+        const output = outputBudget(cap, outputBudgetSetting, configured)
         const incoming = event.messages
         if (!Array.isArray(incoming)) {
           event.options.maxTokens = output

@@ -20,10 +20,37 @@ export function estimateTokens(value: unknown): number {
   return text ? Math.ceil(text.length / 4) : 0
 }
 
-/** Output budget for a cap: a quarter of it, never above 32k, never below 1k. */
-export function outputBudget(cap: number, configured?: number): number {
-  const wanted = Math.max(MIN_OUTPUT, Math.min(Math.floor(cap / OUTPUT_SHARE), MAX_OUTPUT))
-  return configured === undefined ? wanted : Math.min(configured, wanted)
+/**
+ * Resolve the optional `output_budget` plugin option to absolute tokens.
+ * A percentage (`"25%"` or `"25 percent"`) is a share of the global cap and
+ * keeps the same [1k, 32k] clamps as the default share. A bare number is an
+ * absolute token count and is taken as-is, even outside those clamps: an
+ * explicit budget is the operator's decision, not a guess to second-guess.
+ * Anything else returns undefined so the caller can warn and keep the default.
+ */
+export function parseOutputBudget(value: unknown, cap: number): number | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined
+  }
+  if (typeof value !== "string") return undefined
+  const match = /^(\d+(?:\.\d+)?)\s*(%|percent)?$/i.exec(value.trim())
+  if (!match) return undefined
+  const amount = Number(match[1])
+  if (!Number.isFinite(amount) || amount <= 0) return undefined
+  if (!match[2]) return Math.floor(amount)
+  return Math.max(MIN_OUTPUT, Math.min(Math.floor((cap * amount) / 100), MAX_OUTPUT))
+}
+
+/**
+ * Output budget for a cap: a quarter of it, never above 32k, never below 1k.
+ * `setting` is the `output_budget` option (percentage or absolute tokens) and
+ * replaces the default share. `maxTokens` is the caller's own limit, which can
+ * still only lower the result.
+ */
+export function outputBudget(cap: number, setting?: unknown, maxTokens?: number): number {
+  const fallback = Math.max(MIN_OUTPUT, Math.min(Math.floor(cap / OUTPUT_SHARE), MAX_OUTPUT))
+  const wanted = setting === undefined ? fallback : (parseOutputBudget(setting, cap) ?? fallback)
+  return maxTokens === undefined ? wanted : Math.min(maxTokens, wanted)
 }
 
 /**
