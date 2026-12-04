@@ -119,9 +119,10 @@ By default the plugin reserves a quarter of the cap for the model's output, clam
 - `"25%"` / `"25 percent"` is a share of the global cap. Percentages keep the 1k–32k
   clamps and follow cap changes, since they are resolved against the cap on every request.
 - `32000` is an absolute token count, taken as-is. It is **not** clamped, so an explicit
-  count can sit above 32k (or below 1k) — the number you write is the number you get.
-- Invalid values (empty, negative, unparseable) are ignored with a warning in the server log
-  and the default quarter-share applies.
+  count can sit above 32k (or below 1k) — the number you write is the number you get, even
+  above the registry's `limit.output`, which is clamped to the cap.
+- Invalid values (empty, negative, unparseable, or less than one token) are ignored with a
+  warning in the server log and the default quarter-share applies.
 
 The plugin's own model `maxTokens` can still only lower the result, and leaving
 `output_budget` out keeps the default behaviour.
