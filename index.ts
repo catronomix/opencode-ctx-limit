@@ -23,7 +23,7 @@ export default definePlugin({
     // absolute token count. It is resolved against the live cap on every
     // request, so a percentage follows cap changes. Warn once and keep the
     // default share when the value cannot be understood.
-    const outputBudgetSetting = ctx.options.output_budget
+    const outputBudgetSetting = ctx.options?.output_budget
     if (outputBudgetSetting !== undefined && parseOutputBudget(outputBudgetSetting, 0) === undefined) {
       console.error(
         `ctx-limit: ignoring output_budget ${JSON.stringify(outputBudgetSetting)}; expected a percentage like "25%" or a token count like 32000`,

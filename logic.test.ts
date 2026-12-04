@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { describeError, describeLimitError, estimateTokens, inputBudget, outputBudget, sameDirectory, shrinkMessages, trimMessages, type Message } from "./logic.ts"
+import { describeError, describeLimitError, estimateTokens, inputBudget, outputBudget, parseOutputBudget, sameDirectory, shrinkMessages, trimMessages, type Message } from "./logic.ts"
 
 const text = (value: string): Message => ({ role: "user", content: [{ type: "text", text: value }] })
 
@@ -21,6 +21,8 @@ test("outputBudget caps at a quarter of the limit and honours a lower max", () =
 
 test("outputBudget accepts a percentage of the cap and clamps it", () => {
   assert.equal(outputBudget(100_000, "25%"), 25_000)
+  assert.equal(outputBudget(100_000, "25 %"), 25_000) // space before the sign
+  assert.equal(outputBudget(100_000, " 25 % "), 25_000) // padding too
   assert.equal(outputBudget(200_000, "10 percent"), 20_000)
   assert.equal(outputBudget(4_096, "10%"), 1_024) // below the floor
   assert.equal(outputBudget(1_000_000, "100%"), 32_768) // above the ceiling
@@ -28,6 +30,7 @@ test("outputBudget accepts a percentage of the cap and clamps it", () => {
 
 test("outputBudget takes an absolute token count as-is", () => {
   assert.equal(outputBudget(100_000, 32_000), 32_000)
+  assert.equal(outputBudget(100_000, "32000"), 32_000) // unit-less string is absolute, not a percent
   assert.equal(outputBudget(100_000, 1_000), 1_000) // below the percent floor
   assert.equal(outputBudget(100_000, 64_000), 64_000) // above the percent ceiling
 })
@@ -35,6 +38,18 @@ test("outputBudget takes an absolute token count as-is", () => {
 test("outputBudget falls back to the default share for invalid values", () => {
   for (const setting of ["", "lots", "25 % of the cap", -1, 0, Number.NaN, null, {}]) {
     assert.equal(outputBudget(100_000, setting), 25_000)
+  }
+})
+
+test("outputBudget never resolves a sub-token value to zero", () => {
+  // 0.5 passes a `> 0` check but floors to 0, which the caller would write as
+  // maxTokens: 0. Anything under one token is not a budget.
+  assert.equal(outputBudget(100_000, 0.5), 25_000)
+  assert.equal(outputBudget(100_000, 0.999), 25_000)
+  assert.equal(outputBudget(100_000, "0.9"), 25_000)
+  assert.equal(outputBudget(100_000, "0.0001"), 25_000)
+  for (const value of [0.5, 0.999, "0.9", "0.0001"]) {
+    assert.equal(parseOutputBudget(value, 100_000), undefined)
   }
 })
 

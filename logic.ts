@@ -30,14 +30,19 @@ export function estimateTokens(value: unknown): number {
  */
 export function parseOutputBudget(value: unknown, cap: number): number | undefined {
   if (typeof value === "number") {
-    return Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined
+    // Below one token there is no budget to speak of, and flooring it would
+    // hand the caller a `0` that looks like a valid parse.
+    return Number.isFinite(value) && value >= 1 ? Math.floor(value) : undefined
   }
   if (typeof value !== "string") return undefined
   const match = /^(\d+(?:\.\d+)?)\s*(%|percent)?$/i.exec(value.trim())
   if (!match) return undefined
   const amount = Number(match[1])
   if (!Number.isFinite(amount) || amount <= 0) return undefined
-  if (!match[2]) return Math.floor(amount)
+  if (!match[2]) {
+    const tokens = Math.floor(amount)
+    return tokens >= 1 ? tokens : undefined
+  }
   return Math.max(MIN_OUTPUT, Math.min(Math.floor((cap * amount) / 100), MAX_OUTPUT))
 }
 
