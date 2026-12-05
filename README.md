@@ -31,10 +31,10 @@ window, or just want sessions to stay predictable.
   user boundary, so an assistant tool call is never separated from its tool result. The
   newest turn is always kept.
 - **Honest output budgets.** Output is a quarter of the cap by default, clamped to 1k–32k
-  tokens, or whatever `output_budget` you set (a percentage or an absolute count), so
-  generation can't starve the input budget.
-- **Instant control.** Palette commands, a `/ctxmax` slash command, and presets. Change it
-  in one window and the others follow.
+  tokens, or whatever `output_budget` you set (a percentage or an absolute count) — from
+  the TUI or the plugin options — so generation can't starve the input budget.
+- **Instant control.** Palette commands, `/ctxmax` and `/ctxbudget` slash commands, and
+  presets. Change it in one window and the others follow.
 
 ## Install
 
@@ -89,21 +89,35 @@ only the terminal part is loaded, changing the cap says so instead of failing si
 
 ## Usage
 
-| Action  | How                                                     |
-| ------- | ------------------------------------------------------- |
-| Set     | `/ctxmax 128k`, `/ctxmax 200000`, or `/ctxmax` to pick  |
-| Presets | 64k, 100k, 128k, 160k, 200k, 256k, custom, or no limit  |
-| Clear   | `/ctxmax` → **No limit**, or the palette's **Clear**    |
+| Action  | How                                                          |
+| ------- | ------------------------------------------------------------ |
+| Set     | `/ctxmax 128k`, `/ctxmax 200000`, or `/ctxmax` to pick       |
+| Presets | 64k, 100k, 128k, 160k, 200k, 256k, custom, or no limit       |
+| Clear   | `/ctxmax` → **No limit**, or the palette's **Clear**         |
+| Budget  | `/ctxbudget 25%`, `/ctxbudget 32000`, or `/ctxbudget` to pick |
 
 The command accepts raw counts and `k`/`m` suffixes. The minimum is 4096 tokens. Clearing
 the cap returns every model to its configured context window.
 
-Palette (`⌘K` → **Context**): **Set global max context** / **Clear global max context**.
+Palette (`⌘K` → **Context**): **Set global max context** / **Clear global max context** /
+**Set output budget** / **Clear output budget**.
 
 ### Output budget
 
 By default the plugin reserves a quarter of the cap for the model's output, clamped to
-1k–32k tokens. Set `output_budget` as a plugin option to choose it yourself:
+1k–32k tokens. Pick your own from the TUI: `/ctxbudget` opens a picker with 10%, 25% and
+50% presets, a custom percentage or token count, and a return to the default share. The
+dialog title shows the token count the current budget resolves to at the cap. `/ctxbudget
+25%` and `/ctxbudget 32000` set it directly, and **Set output budget** / **Clear output
+budget** do the same from the palette.
+
+The choice is stored in the plugin's own storage as the raw value you picked (`"25%"` or
+`32000`), so a percentage keeps following cap changes and survives restarts. A value set
+from the TUI wins; clearing it falls back to `output_budget` in the plugin options, and
+then to the default quarter share.
+
+You can also set `output_budget` as a plugin option, which is the default when nothing is
+stored:
 
 ```jsonc
 {
@@ -121,11 +135,12 @@ By default the plugin reserves a quarter of the cap for the model's output, clam
 - `32000` is an absolute token count, taken as-is. It is **not** clamped, so an explicit
   count can sit above 32k (or below 1k) — the number you write is the number you get, even
   above the registry's `limit.output`, which is clamped to the cap.
-- Invalid values (empty, negative, unparseable, or less than one token) are ignored with a
-  warning in the server log and the default quarter-share applies.
+- Invalid option values (empty, negative, unparseable, or less than one token) are ignored
+  with a warning in the server log and the default quarter-share applies. An invalid value
+  typed in the TUI is rejected with an error toast and leaves the stored budget untouched.
 
-The plugin's own model `maxTokens` can still only lower the result, and leaving
-`output_budget` out keeps the default behaviour.
+The plugin's own model `maxTokens` can still only lower the result. With no stored budget
+and no `output_budget`, the default quarter share applies.
 
 ## How it works
 
@@ -164,7 +179,8 @@ unchanged if anything fails — a plugin bug can cost you the cap, never the req
   runtime helpers it provided (`Plugin.define`, `Rpc.define`, both identity /
   validation no-ops in the SDK) live in [`define.ts`](define.ts), so installing
   this package adds nothing else to your tree.
-- The only state is one number in OpenCode's own plugin storage.
+- The only state is the cap and the optional output budget in OpenCode's own plugin
+  storage.
 - Settings changes travel over the plugin RPC channel, not the internet.
 - No hidden model calls: shrinking is local string work, never a summarisation request.
 - Shrinking and trimming are logged once per session:

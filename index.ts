@@ -1,11 +1,25 @@
 import { definePlugin } from "./define.ts"
-import { estimateTokens, inputBudget, outputBudget, parseOutputBudget, shrinkMessages, trimMessages, type Message } from "./logic.ts"
+import {
+  estimateTokens,
+  inputBudget,
+  outputBudget,
+  parseOutputBudget,
+  resolveOutputBudget,
+  shrinkMessages,
+  trimMessages,
+  type Message,
+} from "./logic.ts"
 import { CtxLimit } from "./rpc.ts"
 
 const STORAGE_KEY = "ctx-limit"
 const MIN_LIMIT = 4096
 
-type Settings = { limit: number }
+// `budget` is the raw value the user picked in the TUI (`"25%"`, `32000`), so
+// percent and absolute choices survive a restart and are re-resolved against
+// the live cap on every request.
+type Settings = { limit: number; budget?: string | number }
+
+type Snapshot = Settings & { output: number }
 
 function sanitize(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return 0
@@ -13,20 +27,25 @@ function sanitize(value: unknown): number {
   return limit >= MIN_LIMIT ? limit : 0
 }
 
+function sanitizeBudget(value: unknown): string | number | undefined {
+  return parseOutputBudget(value, 0) === undefined ? undefined : (value as string | number)
+}
+
 export default definePlugin({
   id: "ctx-limit",
   async setup(ctx) {
     const stored = (await ctx.storage.get(STORAGE_KEY)) as Partial<Settings> | undefined
-    const settings: Settings = { limit: sanitize(stored?.limit) }
+    const settings: Settings = { limit: sanitize(stored?.limit), budget: sanitizeBudget(stored?.budget) }
 
     // Optional `output_budget` plugin option: a percentage of the cap or an
-    // absolute token count. It is resolved against the live cap on every
-    // request, so a percentage follows cap changes. Warn once and keep the
-    // default share when the value cannot be understood.
-    const outputBudgetSetting = ctx.options?.output_budget
-    if (outputBudgetSetting !== undefined && parseOutputBudget(outputBudgetSetting, 0) === undefined) {
+    // absolute token count. A value saved from the TUI takes precedence; this
+    // is the default when nothing is stored. It is resolved against the live
+    // cap on every request, so a percentage follows cap changes. Warn once and
+    // keep the default share when the value cannot be understood.
+    const configuredBudget = ctx.options?.output_budget
+    if (configuredBudget !== undefined && parseOutputBudget(configuredBudget, 0) === undefined) {
       console.error(
-        `ctx-limit: ignoring output_budget ${JSON.stringify(outputBudgetSetting)}; expected a percentage like "25%" or a token count like 32000`,
+        `ctx-limit: ignoring output_budget ${JSON.stringify(configuredBudget)}; expected a percentage like "25%" or a token count like 32000`,
       )
     }
 
@@ -66,7 +85,7 @@ export default definePlugin({
       if (!cap) return
       try {
         const configured = typeof event.options.maxTokens === "number" ? event.options.maxTokens : undefined
-        const output = outputBudget(cap, outputBudgetSetting, configured)
+        const output = outputBudget(cap, resolveOutputBudget(settings.budget, configuredBudget), configured)
         const incoming = event.messages
         if (!Array.isArray(incoming)) {
           event.options.maxTokens = output
@@ -115,25 +134,44 @@ export default definePlugin({
       return
     }
 
-    let registration: { events: { emit: (name: "changed", data: { limit: number }) => Promise<unknown> } } | undefined
+    let registration: { events: { emit: (name: "changed", data: Snapshot) => Promise<unknown> } } | undefined
 
-    const commit = async (limit: number) => {
-      settings.limit = limit
+    // What the menu should show: the stored cap and budget choice, plus the
+    // token budget that choice resolves to at the current cap (0 without a cap).
+    const snapshot = (): Snapshot => {
+      const { budget } = settings
+      const output = settings.limit ? outputBudget(settings.limit, resolveOutputBudget(budget, configuredBudget)) : 0
+      return { limit: settings.limit, output, ...(budget === undefined ? {} : { budget }) }
+    }
+
+    const budgetSnapshot = () => {
+      const { budget, output } = snapshot()
+      return budget === undefined ? { output } : { budget, output }
+    }
+
+    const commit = async (patch: Partial<Settings>) => {
+      if (patch.limit !== undefined) settings.limit = patch.limit
+      if ("budget" in patch) {
+        if (patch.budget === undefined) delete settings.budget
+        else settings.budget = patch.budget
+      }
       await ctx.storage.set(STORAGE_KEY, settings)
       // The cap is saved and enforced from the next request on, so a failing
       // reload or broadcast must not make the menu report the change as lost.
-      try {
-        // Rebuild the model registry so transform-based caps are up to date.
-        await ctx.model.reload()
-      } catch (error) {
-        console.error("ctx-limit: could not reload the model registry", error)
+      if (patch.limit !== undefined) {
+        try {
+          // Rebuild the model registry so transform-based caps are up to date.
+          await ctx.model.reload()
+        } catch (error) {
+          console.error("ctx-limit: could not reload the model registry", error)
+        }
       }
       try {
-        await registration?.events.emit("changed", { limit: settings.limit })
+        await registration?.events.emit("changed", snapshot())
       } catch (error) {
-        console.error("ctx-limit: could not broadcast the new cap", error)
+        console.error("ctx-limit: could not broadcast the new settings", error)
       }
-      return { limit: settings.limit }
+      return snapshot()
     }
 
     // One plugin instance exists per location; keep them in step so the menu
@@ -143,9 +181,12 @@ export default definePlugin({
       try {
         for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
           if (event.type !== "rpc.ctx-limit.changed") continue
-          const payload = (event as { data?: { limit?: unknown } }).data
+          const payload = (event as { data?: Partial<Snapshot> }).data
           const limit = sanitize(payload ? payload.limit : (event as { limit?: unknown }).limit)
           if (limit !== settings.limit) settings.limit = limit
+          const budget = sanitizeBudget(payload?.budget)
+          if (budget === undefined) delete settings.budget
+          else settings.budget = budget
         }
       } catch {
         // Aborted on teardown, or no event stream is available.
@@ -153,14 +194,27 @@ export default definePlugin({
     })()
 
     registration = await ctx.rpc.register(CtxLimit, {
-      get: async () => ({ limit: settings.limit }),
+      get: async () => snapshot(),
       set: async (input) => {
         const { limit } = input as { limit: number }
         const next = sanitize(limit)
         if (!next) throw new Error(`context limit must be at least ${MIN_LIMIT} tokens`)
-        return commit(next)
+        return commit({ limit: next })
       },
-      clear: () => commit(0),
+      clear: () => commit({ limit: 0 }),
+      getBudget: async () => budgetSnapshot(),
+      setBudget: async (input) => {
+        const { budget } = input as { budget: string | number }
+        if (parseOutputBudget(budget, 0) === undefined) {
+          throw new Error('output budget must be a percentage like "25%" or a token count like 32000')
+        }
+        await commit({ budget })
+        return budgetSnapshot()
+      },
+      clearBudget: async () => {
+        await commit({ budget: undefined })
+        return budgetSnapshot()
+      },
     })
 
     return () => controller.abort()

@@ -47,6 +47,16 @@ export function parseOutputBudget(value: unknown, cap: number): number | undefin
 }
 
 /**
+ * Pick which output budget setting applies. A value saved from the TUI wins
+ * when it parses; otherwise the `output_budget` plugin option is the default;
+ * otherwise there is no setting and `outputBudget` keeps its quarter share.
+ */
+export function resolveOutputBudget(stored: unknown, configured: unknown): unknown {
+  if (stored !== undefined && parseOutputBudget(stored, 0) !== undefined) return stored
+  return configured
+}
+
+/**
  * Output budget for a cap: a quarter of it, never above 32k, never below 1k.
  * `setting` is the `output_budget` option (percentage or absolute tokens) and
  * replaces the default share. `maxTokens` is the caller's own limit, which can
@@ -101,12 +111,12 @@ export function describeError(error: unknown, fallback = "Unknown error"): strin
 }
 
 /** Explain a failed cap change, including when the server part is not loaded. */
-export function describeLimitError(error: unknown): string {
-  const fallback = "Could not update the cap"
+export function describeLimitError(error: unknown, what = "cap"): string {
+  const fallback = `Could not update the ${what}`
   const detail = describeError(error, fallback)
   const type = error && typeof error === "object" ? (error as { type?: unknown }).type : undefined
   if (type === "rpc.unavailable") {
-    return `The ctx-limit server part is not running at this location, so the cap cannot be changed. ${detail}`
+    return `The ctx-limit server part is not running at this location, so the ${what} cannot be changed. ${detail}`
   }
   return detail
 }

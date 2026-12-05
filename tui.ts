@@ -1,9 +1,10 @@
 import { defineTuiPlugin } from "./define.ts"
-import { describeError, describeLimitError, sameDirectory } from "./logic.ts"
+import { describeError, describeLimitError, parseOutputBudget, sameDirectory } from "./logic.ts"
 import { CtxLimit } from "./rpc.ts"
 
 const MIN_LIMIT = 4096
 const PRESETS = [64_000, 100_000, 128_000, 160_000, 200_000, 256_000]
+const BUDGET_PRESETS = ["10%", "25%", "50%"]
 
 function format(tokens: number) {
   if (tokens <= 0) return "no limit"
@@ -24,7 +25,14 @@ function parse(text: string | undefined) {
   return limit
 }
 
-type Limit = { limit: number }
+/** Show a stored budget choice exactly as the user set it. */
+function formatBudget(value: string | number | undefined) {
+  if (value === undefined) return "the default share"
+  return typeof value === "number" ? format(value) : value
+}
+
+type Budget = { budget?: string | number; output: number }
+type Snapshot = { limit: number } & Budget
 
 export default defineTuiPlugin({
   id: "ctx-limit.tui",
@@ -37,22 +45,32 @@ export default defineTuiPlugin({
     const options = { location }
 
     const rpc = context.client.rpc(CtxLimit) as unknown as {
-      get(input: Record<string, never>, options?: { location: typeof location }): Promise<Limit>
-      set(input: { limit: number }, options?: { location: typeof location }): Promise<Limit>
-      clear(input: Record<string, never>, options?: { location: typeof location }): Promise<Limit>
-      events: { on(name: "changed", listener: (event: { data: Limit }) => void): () => void }
+      get(input: Record<string, never>, options?: { location: typeof location }): Promise<Snapshot>
+      set(input: { limit: number }, options?: { location: typeof location }): Promise<Snapshot>
+      clear(input: Record<string, never>, options?: { location: typeof location }): Promise<Snapshot>
+      getBudget(input: Record<string, never>, options?: { location: typeof location }): Promise<Budget>
+      setBudget(input: { budget: string | number }, options?: { location: typeof location }): Promise<Budget>
+      clearBudget(input: Record<string, never>, options?: { location: typeof location }): Promise<Budget>
+      events: { on(name: "changed", listener: (event: { data: Snapshot }) => void): () => void }
     }
 
-    const [state, update] = context.storage.memory("ctx-limit", { initial: { limit: 0 } as Limit })
+    const [state, update] = context.storage.memory("ctx-limit", {
+      initial: { limit: 0, output: 0 } as Snapshot,
+    })
+
+    const apply = (next: Snapshot) => {
+      update((draft) => {
+        draft.limit = Number(next?.limit ?? 0) || 0
+        draft.output = Number(next?.output ?? 0) || 0
+        draft.budget = next?.budget
+      })
+    }
 
     const sync = async () => {
       try {
-        const result = await rpc.get({}, options)
-        update((draft) => {
-          draft.limit = Number(result?.limit ?? 0) || 0
-        })
+        apply(await rpc.get({}, options))
       } catch (error) {
-        console.error("ctx-limit: could not read the current cap", describeError(error, "unknown error"), error)
+        console.error("ctx-limit: could not read the current settings", describeError(error, "unknown error"), error)
       }
     }
 
@@ -60,26 +78,22 @@ export default defineTuiPlugin({
 
     const unsubscribe = rpc.events.on("changed", (event) => {
       // Events are broadcast to every location on the server; applying
-      // another project's cap would show the wrong number here.
+      // another project's settings would show the wrong numbers here.
       const from = (event as { location?: { directory?: string } } | undefined)?.location?.directory
       if (from && !sameDirectory(from, location.directory)) return
-      update((draft) => {
-        draft.limit = Number(event?.data?.limit ?? 0) || 0
-      })
+      apply(event?.data)
     })
 
     const setLimit = async (limit: number) => {
       try {
         const result = limit > 0 ? await rpc.set({ limit }, options) : await rpc.clear({}, options)
-        const applied = Number(result?.limit ?? 0) || 0
-        update((draft) => {
-          draft.limit = applied
-        })
+        apply(result)
+        const output = Number(result?.output ?? 0) || 0
         context.ui.toast.show({
           title: "Global context limit",
           message:
-            applied > 0
-              ? `Models capped at ${format(applied)}. Requests already in flight keep their old budget.`
+            Number(result?.limit ?? 0) > 0
+              ? `Models capped at ${format(result.limit)}${output > 0 ? `, output budget ${format(output)}` : ""}. Requests already in flight keep their old budget.`
               : "Cap removed. Models use their configured context windows again.",
           variant: "success",
         })
@@ -93,10 +107,46 @@ export default defineTuiPlugin({
       }
     }
 
+    const setBudget = async (value?: string | number) => {
+      // Validation is parseOutputBudget's job, shared with the server and the
+      // request hook; the TUI only supplies the raw text.
+      if (value !== undefined && parseOutputBudget(value, state.limit) === undefined) {
+        context.ui.toast.show({
+          title: "Output budget",
+          message: 'Enter a percentage like 25% or a token count like 32000.',
+          variant: "error",
+        })
+        return
+      }
+      try {
+        const result =
+          value === undefined ? await rpc.clearBudget({}, options) : await rpc.setBudget({ budget: value }, options)
+        apply({ limit: state.limit, budget: result?.budget, output: Number(result?.output ?? 0) || 0 })
+        const output = Number(result?.output ?? 0) || 0
+        context.ui.toast.show({
+          title: "Output budget",
+          message:
+            value === undefined
+              ? "Output budget cleared. The config file's output_budget, or the default quarter share, applies."
+              : `Output budget set to ${formatBudget(value)}${output > 0 ? ` — ${format(output)} at the current cap` : ""}.`,
+          variant: "success",
+        })
+      } catch (error) {
+        console.error("ctx-limit: could not update the output budget", describeError(error, "unknown error"), error)
+        context.ui.toast.show({
+          title: "Output budget",
+          message: describeLimitError(error, "output budget"),
+          variant: "error",
+        })
+      }
+    }
+
     const pickLimit = async () => {
       const current = state.limit
       const choice = await context.ui.dialog.select({
-        title: `Global max context${current > 0 ? ` (now ${format(current)})` : ""}`,
+        title: `Global max context${current > 0 ? ` (now ${format(current)})` : ""}${
+          state.output > 0 ? ` · output ${format(state.output)}` : ""
+        }`,
         current: current > 0 ? String(current) : "none",
         options: [
           ...PRESETS.map((tokens) => ({
@@ -129,6 +179,37 @@ export default defineTuiPlugin({
       return setLimit(limit)
     }
 
+    const pickBudget = async () => {
+      let current: Snapshot = state
+      try {
+        const fresh = await rpc.getBudget({}, options)
+        current = { limit: state.limit, budget: fresh?.budget, output: Number(fresh?.output ?? 0) || 0 }
+        apply(current)
+      } catch (error) {
+        // Keep the last known numbers; changing the budget still works.
+        console.error("ctx-limit: could not read the current output budget", describeError(error, "unknown error"), error)
+      }
+      const choice = await context.ui.dialog.select({
+        title: `Output budget${current.output > 0 ? ` (now ${format(current.output)})` : ""}`,
+        current: current.budget === undefined ? "default" : String(current.budget),
+        options: [
+          ...BUDGET_PRESETS.map((value) => ({ title: value, value })),
+          { title: "Custom…", value: "custom", category: "Advanced" },
+          { title: "Default share", value: "default", category: "Advanced" },
+        ],
+      })
+      if (!choice) return
+      if (choice === "default") return setBudget()
+      if (choice !== "custom") return setBudget(choice)
+
+      const typed = await context.ui.dialog.prompt({
+        title: "Output budget",
+        placeholder: "25% or 32000",
+      })
+      if (!typed) return
+      return setBudget(typed)
+    }
+
     context.keymap.layer(() => ({
       mode: "global",
       commands: [
@@ -153,6 +234,28 @@ export default defineTuiPlugin({
           palette: true,
           enabled: () => state.limit > 0,
           run: () => setLimit(0),
+        },
+        {
+          id: "ctx-limit.budget.set",
+          title: "Set output budget",
+          group: "Context",
+          palette: true,
+          slash: { name: "ctxbudget", arguments: true },
+          enabled: () => true,
+          suggested: true,
+          run: async (input) => {
+            const typed = input?.trim()
+            if (typed) return setBudget(typed)
+            return pickBudget()
+          },
+        },
+        {
+          id: "ctx-limit.budget.clear",
+          title: "Clear output budget",
+          group: "Context",
+          palette: true,
+          enabled: () => state.budget !== undefined,
+          run: () => setBudget(),
         },
       ],
     }))

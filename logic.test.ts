@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { describeError, describeLimitError, estimateTokens, inputBudget, outputBudget, parseOutputBudget, sameDirectory, shrinkMessages, trimMessages, type Message } from "./logic.ts"
+import { describeError, describeLimitError, estimateTokens, inputBudget, outputBudget, parseOutputBudget, resolveOutputBudget, sameDirectory, shrinkMessages, trimMessages, type Message } from "./logic.ts"
 
 const text = (value: string): Message => ({ role: "user", content: [{ type: "text", text: value }] })
 
@@ -57,6 +57,22 @@ test("a caller max still lowers a user-set output budget", () => {
   assert.equal(outputBudget(100_000, "25%", 4_000), 4_000)
   assert.equal(outputBudget(100_000, 64_000, 32_768), 32_768)
   assert.equal(outputBudget(100_000, 64_000, 80_000), 64_000)
+})
+
+test("resolveOutputBudget prefers a stored budget and falls back to the config value", () => {
+  assert.equal(resolveOutputBudget("50%", "10%"), "50%")
+  assert.equal(resolveOutputBudget(32_000, "10%"), 32_000) // absolute survives storage as a number
+  assert.equal(resolveOutputBudget(undefined, "10%"), "10%") // nothing stored: config is the default
+  assert.equal(resolveOutputBudget(undefined, undefined), undefined) // nothing anywhere: default share
+  for (const invalid of ["", "lots", null, {}, 0]) {
+    assert.equal(resolveOutputBudget(invalid, "10%"), "10%")
+  }
+})
+
+test("the stored budget wins in the request budget, config applies otherwise", () => {
+  assert.equal(outputBudget(100_000, resolveOutputBudget("20%", "10%")), 20_000)
+  assert.equal(outputBudget(100_000, resolveOutputBudget(undefined, "10%")), 10_000)
+  assert.equal(outputBudget(100_000, resolveOutputBudget(undefined, undefined)), 25_000)
 })
 
 test("inputBudget keeps a floor and subtracts output plus system", () => {
