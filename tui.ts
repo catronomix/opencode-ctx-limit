@@ -25,10 +25,13 @@ function parse(text: string | undefined) {
   return limit
 }
 
-/** Show a stored budget choice exactly as the user set it. */
+/** Show a stored budget choice in the picker's own units. */
 function formatBudget(value: string | number | undefined) {
   if (value === undefined) return "the default share"
-  return typeof value === "number" ? format(value) : value
+  if (typeof value === "number") return format(value)
+  // Percentages stay as typed so they match the presets; token counts render alike.
+  const tokens = /%|percent/i.test(value) ? undefined : parseOutputBudget(value, 0)
+  return tokens === undefined ? value : format(tokens)
 }
 
 type Budget = { budget?: string | number; output: number }
@@ -189,13 +192,23 @@ export default defineTuiPlugin({
         // Keep the last known numbers; changing the budget still works.
         console.error("ctx-limit: could not read the current output budget", describeError(error, "unknown error"), error)
       }
+      const stored = current.budget
+      const picked = stored === undefined ? undefined : String(stored)
+      // An absolute budget (32000) or an off-preset share (30%) has no option
+      // value of its own, so it rides on `custom` to show up as selected.
+      const custom = picked !== undefined && !BUDGET_PRESETS.includes(picked)
       const choice = await context.ui.dialog.select({
         title: `Output budget${current.output > 0 ? ` (now ${format(current.output)})` : ""}`,
-        current: current.budget === undefined ? "default" : String(current.budget),
+        current: stored === undefined ? "default" : custom ? "custom" : picked,
         options: [
           ...BUDGET_PRESETS.map((value) => ({ title: value, value })),
-          { title: "Custom…", value: "custom", category: "Advanced" },
-          { title: "Default share", value: "default", category: "Advanced" },
+          {
+            title: custom ? formatBudget(stored) : "Custom…",
+            value: "custom",
+            description: custom ? "current" : undefined,
+            category: "Advanced",
+          },
+          { title: "Clear (use config or default)", value: "default", category: "Advanced" },
         ],
       })
       if (!choice) return

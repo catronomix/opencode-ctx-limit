@@ -106,7 +106,8 @@ Palette (`⌘K` → **Context**): **Set global max context** / **Clear global ma
 
 By default the plugin reserves a quarter of the cap for the model's output, clamped to
 1k–32k tokens. Pick your own from the TUI: `/ctxbudget` opens a picker with 10%, 25% and
-50% presets, a custom percentage or token count, and a return to the default share. The
+50% presets, a custom percentage or token count, and **Clear (use config or default)**,
+which falls back to the configured `output_budget` and then to the quarter share. The
 dialog title shows the token count the current budget resolves to at the cap. `/ctxbudget
 25%` and `/ctxbudget 32000` set it directly, and **Set output budget** / **Clear output
 budget** do the same from the palette.
